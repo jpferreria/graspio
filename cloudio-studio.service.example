@@ -1,0 +1,15 @@
+[Unit]
+Description=GraspIO Cloudio Studio (Network Checker & Hardware Suite)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=pi
+WorkingDirectory=/home/pi/graspio
+ExecStart=/usr/bin/python3 /home/pi/graspio/app.py --port 8080
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

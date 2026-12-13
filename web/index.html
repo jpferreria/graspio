@@ -1,0 +1,265 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Cloudio Studio — GraspIO Control Suite</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-title">
+      <h1>Cloudio Studio</h1>
+      <span class="subtitle" id="host-meta">Connecting…</span>
+    </div>
+    <div class="topbar-badges">
+      <span class="pill" id="sw-pill">SW: —</span>
+      <span class="pill" id="gio-pill">GIO: —</span>
+      <span class="pill" id="fw-pill">FW: —</span>
+      <a class="btn secondary" href="/api/history.csv" download>Export CSV</a>
+    </div>
+  </header>
+
+  <main class="container">
+    <p id="toast" class="sr-only" aria-live="polite"></p>
+
+    <section aria-label="Operating Modes" class="mode-strip">
+      <div class="mode-tabs" role="tablist" aria-label="Cloudio Modes" id="mode-tabs"></div>
+      <p class="mode-hint" id="mode-hint"></p>
+    </section>
+
+    <div class="grid">
+      <article class="card card-wide">
+        <header>
+          <h2>Network Checker &amp; Speed Test</h2>
+          <span class="badge" id="net-badge">CHECKING</span>
+        </header>
+        <div class="metric-grid net-metrics">
+          <div class="metric">
+            <span class="metric-label">Download</span>
+            <strong class="metric-value" id="net-dl">— Mbps</strong>
+            <svg class="spark" id="spark-dl" viewBox="0 0 120 32" aria-hidden="true"></svg>
+          </div>
+          <div class="metric">
+            <span class="metric-label">Upload</span>
+            <strong class="metric-value" id="net-ul">— Mbps</strong>
+            <span class="subtitle" id="net-test-age">Test: pending</span>
+          </div>
+          <div class="metric">
+            <span class="metric-label">Ping / Jitter</span>
+            <strong class="metric-value" id="net-ping">— ms</strong>
+            <span class="subtitle" id="net-loss">Loss: —</span>
+          </div>
+          <div class="metric">
+            <span class="metric-label">Link / Cause</span>
+            <strong class="metric-value" id="net-cause">—</strong>
+            <span class="subtitle" id="net-link">Wi-Fi: —</span>
+          </div>
+        </div>
+        <div class="row wrap">
+          <span class="pill" id="net-gw">GW: —</span>
+          <span class="pill" id="net-wan">WAN: —</span>
+          <span class="pill" id="net-dns">DNS: —</span>
+          <button type="button" class="btn" id="btn-net-speedtest">Run Speed Test</button>
+          <button type="button" class="btn secondary" id="btn-net-probe">Check Now</button>
+          <label class="toggle-label">Red LED on Down <input type="checkbox" switch id="cfg-net-override"></label>
+          <label>Probe (s) <input type="number" id="cfg-net-probe" min="5" max="300" value="15"></label>
+          <label>Speed (m) <input type="number" id="cfg-net-speed" min="1" max="1440" value="30"></label>
+        </div>
+        <div class="outage-list" id="net-outages">No outages recorded.</div>
+      </article>
+
+      <article class="card">
+        <header>
+          <h2>Live Telemetry</h2>
+          <span class="badge" id="alert-badge">NORMAL</span>
+        </header>
+        <div class="metric-grid">
+          <div class="metric">
+            <span class="metric-label">Temperature</span>
+            <strong class="metric-value" id="val-temp">—</strong>
+            <svg class="spark" id="spark-temp" viewBox="0 0 120 32" aria-hidden="true"></svg>
+          </div>
+          <div class="metric">
+            <span class="metric-label">Ambient Light</span>
+            <strong class="metric-value" id="val-light">—</strong>
+            <svg class="spark" id="spark-light" viewBox="0 0 120 32" aria-hidden="true"></svg>
+          </div>
+          <div class="metric">
+            <span class="metric-label">IR Proximity</span>
+            <strong class="metric-value" id="val-ir">—</strong>
+            <svg class="spark" id="spark-ir" viewBox="0 0 120 32" aria-hidden="true"></svg>
+          </div>
+        </div>
+        <div class="adc-row">
+          <label class="meter-row"><span>S1</span><progress id="prog-s1" max="1023" value="0"></progress><span id="val-s1">0</span></label>
+          <label class="meter-row"><span>S2</span><progress id="prog-s2" max="1023" value="0"></progress><span id="val-s2">0</span></label>
+          <label class="meter-row"><span>S3</span><progress id="prog-s3" max="1023" value="0"></progress><span id="val-s3">0</span></label>
+        </div>
+      </article>
+
+      <article class="card">
+        <header>
+          <h2>RGB Mood &amp; Light</h2>
+          <span class="swatch" id="rgb-swatch" aria-hidden="true"></span>
+        </header>
+        <div class="control-stack">
+          <div class="row wrap">
+            <label for="mood-effect">Effect
+              <select id="mood-effect">
+                <option value="rainbow">Rainbow</option>
+                <option value="ocean">Ocean</option>
+                <option value="sunset">Sunset</option>
+                <option value="aurora">Aurora</option>
+                <option value="static">Static Color</option>
+              </select>
+            </label>
+            <label for="rgb-picker">Color
+              <input type="color" id="rgb-picker" value="#0080ff">
+            </label>
+            <button type="button" class="btn secondary" id="rgb-off">LED Off</button>
+          </div>
+          <label class="slider-row"><span>R <output id="out-r">0</output></span><input type="range" id="rng-r" min="0" max="255" value="0"></label>
+          <label class="slider-row"><span>G <output id="out-g">0</output></span><input type="range" id="rng-g" min="0" max="255" value="0"></label>
+          <label class="slider-row"><span>B <output id="out-b">0</output></span><input type="range" id="rng-b" min="0" max="255" value="0"></label>
+        </div>
+      </article>
+
+      <article class="card">
+        <header>
+          <h2>Servo A1 &amp; Digital GPO</h2>
+          <span class="badge" id="servo-badge">DETACHED</span>
+        </header>
+        <div class="control-stack">
+          <label class="slider-row">
+            <span>Servo Angle <output id="out-servo">90°</output></span>
+            <input type="range" id="rng-servo" min="0" max="180" value="90">
+          </label>
+          <div class="row wrap">
+            <label class="toggle-label">Auto-Sweep <input type="checkbox" switch id="sw-sweep"></label>
+            <button type="button" class="btn secondary" id="btn-servo-detach">Detach Power</button>
+          </div>
+          <div class="gpo-row">
+            <label class="toggle-label">X1 <input type="checkbox" switch id="gpo-1"></label>
+            <label class="toggle-label">X2 <input type="checkbox" switch id="gpo-2"></label>
+            <label class="toggle-label">X3 <input type="checkbox" switch id="gpo-3"></label>
+          </div>
+        </div>
+      </article>
+
+      <article class="card">
+        <header>
+          <h2>OLED Display Switcher &amp; Buzzer</h2>
+          <span class="badge" id="disp-active-badge">SCREEN: NET</span>
+        </header>
+        <div class="control-stack">
+          <div class="row wrap">
+            <button type="button" class="btn secondary" id="btn-disp-prev">&larr; Prev</button>
+            <button type="button" class="btn secondary" id="btn-disp-next">Next &rarr;</button>
+            <label class="toggle-label">Pi SysInfo <input type="checkbox" switch id="sw-sysinfo"></label>
+          </div>
+          <div class="disp-tabs" id="display-tabs" role="group" aria-label="OLED Screen Selector"></div>
+          <div class="row wrap cycle-bar">
+            <label>Cycle (s) <input type="number" id="disp-cycle-s" min="2" max="60" value="6"></label>
+            <label class="toggle-label"><input type="checkbox" class="cycle-chk" value="net"> Net</label>
+            <label class="toggle-label"><input type="checkbox" class="cycle-chk" value="net_detail"> Details</label>
+            <label class="toggle-label"><input type="checkbox" class="cycle-chk" value="env"> Env</label>
+            <label class="toggle-label"><input type="checkbox" class="cycle-chk" value="clock"> Clock</label>
+            <label class="toggle-label"><input type="checkbox" class="cycle-chk" value="actuators"> Act</label>
+            <label class="toggle-label"><input type="checkbox" class="cycle-chk" value="custom"> Custom</label>
+          </div>
+          <pre class="oled-screen" id="oled-preview" aria-label="OLED live preview">CLOUDIO STUDIO</pre>
+          <form id="oled-form" class="control-stack">
+            <textarea id="oled-input" rows="4" aria-label="Custom OLED lines (up to 8 lines, 21 chars/line)">CLOUDIO STUDIO
+Temp &amp; Light live
+SW: Next Mode
+GIO: Mode Action</textarea>
+            <div class="row wrap">
+              <button type="submit" class="btn">Send to OLED</button>
+              <button type="button" class="btn secondary" data-beep="ping">Ping</button>
+              <button type="button" class="btn secondary" data-beep="chime">Chime</button>
+              <button type="button" class="btn secondary" data-beep="alert">Alert</button>
+              <button type="button" class="btn secondary" data-beep="sos">SOS</button>
+            </div>
+          </form>
+        </div>
+      </article>
+
+      <article class="card">
+        <header>
+          <h2>Smart Mode Settings</h2>
+        </header>
+        <div class="control-stack">
+          <div class="row wrap">
+            <label class="toggle-label">Env Temp RGB <input type="checkbox" switch id="cfg-env-rgb"></label>
+            <label class="toggle-label">Arm IR Alarm <input type="checkbox" switch id="cfg-alarm-armed"></label>
+            <label class="toggle-label">Alarm Beep <input type="checkbox" switch id="cfg-alarm-sound"></label>
+            <label class="toggle-label">Alarm Pulse X1 <input type="checkbox" switch id="cfg-alarm-gpo1"></label>
+          </div>
+          <label class="slider-row">
+            <span>IR Alarm Threshold <output id="out-alarm-th">180</output></span>
+            <input type="range" id="cfg-alarm-th" min="20" max="900" value="180">
+          </label>
+          <label class="slider-row">
+            <span>Nightlight Threshold <output id="out-nl-th">80</output></span>
+            <input type="range" id="cfg-nl-th" min="10" max="800" value="80">
+          </label>
+          <label for="cfg-nl-preset">Nightlight Preset
+            <select id="cfg-nl-preset">
+              <option value="warm">Warm White</option>
+              <option value="amber">Amber</option>
+              <option value="ocean">Ocean Blue</option>
+              <option value="forest">Forest Green</option>
+              <option value="purple">Purple</option>
+            </select>
+          </label>
+        </div>
+      </article>
+
+      <article class="card">
+        <header>
+          <h2>IF-THEN Automation Rule</h2>
+          <label class="toggle-label">Enabled <input type="checkbox" switch id="rule-enabled"></label>
+        </header>
+        <form id="rule-form" class="control-stack">
+          <div class="row wrap">
+            <label>If Sensor
+              <select id="rule-sensor">
+                <option value="temp_c">Temp (°C)</option>
+                <option value="light">Light (0–1023)</option>
+                <option value="ir">IR (0–1023)</option>
+                <option value="s1">S1 (0–1023)</option>
+                <option value="s2">S2 (0–1023)</option>
+                <option value="s3">S3 (0–1023)</option>
+              </select>
+            </label>
+            <label>Condition
+              <select id="rule-op">
+                <option value=">">&gt;</option>
+                <option value="<=">&le;</option>
+              </select>
+            </label>
+            <label>Value
+              <input type="number" step="0.5" id="rule-th" value="32">
+            </label>
+            <label>Then
+              <select id="rule-action">
+                <option value="gpo1_on">Turn X1 ON</option>
+                <option value="gpo2_on">Turn X2 ON</option>
+                <option value="gpo3_on">Turn X3 ON</option>
+                <option value="rgb_red">RGB Red</option>
+                <option value="rgb_green">RGB Green</option>
+                <option value="rgb_blue">RGB Blue</option>
+              </select>
+            </label>
+          </div>
+          <button type="submit" class="btn">Save Rule</button>
+        </form>
+      </article>
+    </div>
+  </main>
+
+  <script src="/app.js"></script>
+</body>
+</html>
