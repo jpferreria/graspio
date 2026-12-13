@@ -2,6 +2,8 @@
 
 Standalone, open-source **ATmega32U4 SPI firmware** (`cloudio-spi 1.0`), **Python 3 hardware driver**, and **Cloudio Studio** web/OLED application suite for bringing up the discontinued **GraspIO Cloudio** HAT (`CLOUDIO-SMRTDEV-B-V1`) on modern **Raspberry Pi OS Lite (64-bit, Debian Trixie)** without the legacy GraspIO cloud/Node.js stack.
 
+![Cloudio Studio Dashboard](docs/dashboard.jpg)
+
 ---
 
 ## Why SPI Instead of UART?
