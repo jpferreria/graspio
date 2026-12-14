@@ -3,7 +3,9 @@ __pycache__/
 *.pyo
 firmware/*.elf
 firmware/*.hex
+config.json
 net_history.json
+watchdog_history.json
 *.tmp
 *.log
 .DS_Store

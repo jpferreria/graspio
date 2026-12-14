@@ -16,23 +16,30 @@ To make every onboard ATmega32U4 peripheral usable without soldering rework, `cl
 
 ## Features
 
-- **7-Mode Cloudio Studio (`app.py` + LAN Web UI at `http://<pi-ip>:8080`):**
+- **8-Mode Cloudio Studio (`app.py` + LAN Web UI at `http://<pi-ip>:8080`):**
   1. **`net` *(default)* — Network Checker & Speed Test:**
      - **3-layer health probe** every `15s`: Wi-Fi/Link (`ip route`, `nmcli`) → Gateway ping → WAN ping (`1.1.1.1` / `8.8.8.8`) + DNS lookup (`google.com`), measuring latency, jitter, and packet loss.
      - **Cloudflare Speed Test** every `30m` and on-demand (`GIO` button or web button): measures Ping/Jitter, Download Mbps (`speed.cloudflare.com/__down`), and Upload Mbps (`speed.cloudflare.com/__up`).
      - **Solid Red Outage Alert:** 2 consecutive failed probes transition to `DOWN`, light the RGB LED **solid red (`255, 0, 0`)**, and display exact outage details (`Cause`, `Link`, `GW/WAN/DNS`, `IP`, live `Down` duration, `Loss%`) on the OLED.
      - **Status Colors:** Soft green (`ONLINE`), amber (`DEGRADED`), pulsing cyan (`TESTING`), solid red (`DOWN`).
-  2. **`env` — Environment Monitor:** Live Temperature (°C/°F), Ambient Light, IR Proximity, and external `S1`–`S3` analog inputs with optional temperature-mapped RGB indicator.
-  3. **`alarm` — IR Proximity Alarm:** Monitors IR threshold when armed; flashes RGB red + OLED alert (silent by default, optional buzzer/X1 pulse).
-  4. **`nightlight` — Smart Nightlight:** Auto-lights RGB when ambient light falls below threshold with selectable presets (`warm`, `amber`, `ocean`, `forest`, `purple`).
-  5. **`mood` — RGB Mood Light:** Smooth `rainbow`, `ocean`, `sunset`, `aurora`, or manual `static` color picker.
-  6. **`actuators` — Servo & GPO:** Servo `A1` (`0–180°`, detach, auto-sweep) and digital outputs `X1`–`X3`.
-  7. **`studio` — OLED Messenger & SysInfo:** Custom multi-line OLED text, Pi system stats, buzzer soundboard (`Ping`, `Chime`, `Alert`, `SOS`).
-- **OLED Display Switcher:** Choose `Follow Mode`, `Auto-Cycle` (rotates selected screens `net`, `net_detail`, `env`, `clock`, `actuators`, `custom` every `2–60s`), or pin any single view while background modes and network alerts keep running.
+  2. **`pomodoro` — Focus Timer:** Configurable Work (`25m`) / Break (`5m`) timer with a live OLED ASCII progress bar, session counter, and phase-colored RGB (blue = work, green = break, amber = paused). `GIO` starts/pauses.
+  3. **`env` — Environment Monitor:** Live Temperature (°C/°F), Ambient Light, IR Proximity, and external `S1`–`S3` analog inputs with optional temperature-mapped RGB indicator.
+  4. **`alarm` — IR Proximity Alarm:** Monitors IR threshold when armed; flashes RGB red + OLED alert (silent by default, optional buzzer/X1 pulse).
+  5. **`nightlight` — Smart Nightlight:** Auto-lights RGB when ambient light falls below threshold with selectable presets (`warm`, `amber`, `ocean`, `forest`, `purple`).
+  6. **`mood` — RGB Mood Light:** Smooth `rainbow`, `ocean`, `sunset`, `aurora`, or manual `static` color picker.
+  7. **`actuators` — Servo & GPO:** Servo `A1` (`0–180°`, detach, auto-sweep) and digital outputs `X1`–`X3`.
+  8. **`studio` — OLED Messenger & SysInfo:** Custom multi-line OLED text, Pi system stats, buzzer soundboard (`Ping`, `Chime`, `Alert`, `SOS`).
+- **Multi-Host / Service Watchdog (`watchdog.py`):** Monitors up to 8 configurable `ping`, `tcp`, or `http` targets (`30s` default) with 2-miss outage tracking, amber-red (`255, 60, 0`) alert override, and a dedicated `watchdog` OLED screen.
+- **Desk Companion Extras:**
+  - **Live Local Weather (`weather.py`):** Polls Open-Meteo (no API key needed) every `15m` for current conditions, feels-like, humidity, wind, rain chance, and high/low — searchable by city.
+  - **Touchless IR Wave Gestures:** Wave a hand above the IR sensor to step OLED screens, toggle the lamp, trigger a speed test, or start/pause Pomodoro (auto-disabled during `alarm` mode).
+  - **OLED Night Mode / Quiet Hours:** Schedule `Sleep (Off)` or `Dim` hours (default `23:00–07:00`); wakes for 30s on any button press or IR wave, and wakes immediately on any Network or Watchdog outage.
+  - **Persistent Settings (`config.json`):** Mode, Display Switcher, Watchdog targets, Weather city, IR Wave, Night Mode, Pomodoro, and IF-THEN rules persist across restarts/reboots.
+- **OLED Display Switcher:** Choose `Follow Mode`, `Auto-Cycle` (rotates selected screens `net`, `net_detail`, `watchdog`, `weather`, `pomodoro`, `env`, `clock`, `actuators`, `custom` every `2–60s`), or pin any single view while background modes and outage alerts keep running.
 - **Automation & Telemetry:** Single-rule **IF-THEN** trigger engine (`Temp/Light/IR/S1–S3` → `X1–X3` or RGB) and live **CSV telemetry export** (`/api/history.csv`).
 - **Physical Button Controls:**
   - **`SW` (`GPIO 4`):** Cycles Studio modes (in `Follow Mode`) or steps OLED screens (in `Auto-Cycle` / pinned screen).
-  - **`GIO` (`GPIO 25`):** Triggers the active mode's primary action (Speed Test / Re-check in `net`, Toggle RGB in `env`, Arm/Disarm in `alarm`, Cycle color/effect in `nightlight`/`mood`, Step Servo `A1` in `actuators`).
+  - **`GIO` (`GPIO 25`):** Triggers the active mode's primary action (Speed Test / Re-check in `net`, Start/Pause in `pomodoro`, Toggle RGB in `env`, Arm/Disarm in `alarm`, Cycle color/effect in `nightlight`/`mood`, Step Servo `A1` in `actuators`).
 
 ---
 
@@ -155,18 +162,25 @@ python3 ./app.py --host 0.0.0.0 --port 8080
 | Endpoint | Method | Purpose |
 | --- | --- | --- |
 | `/`, `/style.css`, `/app.js` | `GET` | Zero-dependency web dashboard (`light-dark()`, responsive cards) |
-| `/api/state` | `GET` | Full live state (`telemetry`, `net`, `display`, `rgb`, `servo`, `gpo`, `history`) |
+| `/api/state` | `GET` | Full live state (`telemetry`, `net`, `watchdog`, `weather`, `pomodoro`, `display`, `history`) |
 | `/api/history.csv` | `GET` | Download logged sensor telemetry as CSV |
-| `/api/mode` | `POST` | Switch mode (`net`, `env`, `alarm`, `nightlight`, `mood`, `actuators`, `studio`) |
+| `/api/mode` | `POST` | Switch mode (`net`, `pomodoro`, `env`, `alarm`, `nightlight`, `mood`, `actuators`, `studio`) |
 | `/api/display` | `POST` | Set OLED switcher (`mode`: `follow`/`cycle`/<screen>, `cycle_screens`, `cycle_s`, `step`) |
 | `/api/net/probe` | `POST` | Trigger an immediate 3-layer network health check |
 | `/api/net/speedtest` | `POST` | Trigger an immediate Cloudflare download/upload speed test |
+| `/api/watchdog/check` | `POST` | Trigger immediate checks for all enabled Watchdog targets |
+| `/api/watchdog/add` | `POST` | Add a `ping`, `tcp`, or `http` Watchdog target |
+| `/api/watchdog/toggle` | `POST` | Enable/disable a Watchdog target by `id` |
+| `/api/watchdog/remove` | `POST` | Remove a Watchdog target by `id` |
+| `/api/weather` | `POST` | Update `city` (Open-Meteo geocoding), `lat`/`lon`, or trigger `refresh` |
+| `/api/pomodoro` | `POST` | Control Pomodoro (`action`: `start`/`pause`/`toggle`/`reset`/`skip`, `work_min`, `break_min`, `beep`) |
+| `/api/wake` | `POST` | Wake OLED for `seconds` during Night Mode quiet hours |
 | `/api/rgb` | `POST` | Set RGB `(r, g, b)` or mood effect (`rainbow`, `ocean`, `sunset`, `aurora`, `static`) |
 | `/api/gpo` | `POST` | Toggle digital outputs `X1`–`X3` (`channel`, `value`) |
 | `/api/servo` | `POST` | Set `angle` (`0..180`), `sweep`, or `detach: true` |
 | `/api/oled` | `POST` | Update custom OLED `lines` |
 | `/api/buzzer` | `POST` | Play short soundboard `pattern` (`ping`, `chime`, `alert`, `sos`) |
-| `/api/config` | `POST` | Update alert thresholds, intervals, nightlight preset, and IF-THEN rule |
+| `/api/config` | `POST` | Update thresholds, intervals, Watchdog/Night Mode/IR Wave settings, and IF-THEN rule |
 
 ---
 
@@ -222,9 +236,11 @@ Every transaction consists of a 6-byte request `[0xA5, cmd, p0, p1, p2, crc8]`, 
 
 ## Project Layout
 
-- `app.py` — Cloudio Studio backend, hardware worker loop, OLED Display Switcher, and HTTP server.
+- `app.py` — Cloudio Studio backend, hardware worker loop, OLED Display Switcher, Pomodoro, IR Wave, Night Mode, and HTTP server.
 - `netcheck.py` — 3-layer network monitor and Cloudflare speed test engine.
-- `cloudio.py` — Standalone `Cloudio` Python driver class (`atexit` buzzer shutoff).
+- `watchdog.py` — Multi-host / service watchdog (`ping`, `tcp`, `http`) with outage history.
+- `weather.py` — Open-Meteo live local weather service.
+- `cloudio.py` — Standalone `Cloudio` Python driver class (`atexit` buzzer shutoff, SSD1306 sleep/contrast).
 - `demo.py` — CLI tool for testing sensors and actuators.
 - `web/` — Web UI assets (`index.html`, `style.css`, `app.js`).
 - `firmware/cloudio_spi.c` & `firmware/Makefile` — ATmega32U4 SPI slave firmware (`1610` bytes flash, `12` bytes SRAM).

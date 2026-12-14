@@ -264,6 +264,13 @@ class Cloudio:
     def oled_clear(self):
         self.oled_buffer(bytearray(1024))
 
+    def oled_set_power(self, on):
+        self._oled_cmd(0xAF if on else 0xAE)
+
+    def oled_set_contrast(self, contrast):
+        val = max(0, min(255, int(contrast)))
+        self._oled_cmd(0x81, val)
+
     def oled_buffer(self, buf):
         if not self._oled_ready:
             self.oled_init()

@@ -19,9 +19,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from cloudio import Cloudio
 from netcheck import NetworkChecker
+from watchdog import ServiceWatchdog
+from weather import WeatherService
 
-MODES = ["net", "env", "alarm", "nightlight", "mood", "actuators", "studio"]
-DISPLAY_SCREENS = ["net", "net_detail", "env", "clock", "actuators", "custom"]
+MODES = ["net", "pomodoro", "env", "alarm", "nightlight", "mood", "actuators", "studio"]
+DISPLAY_SCREENS = ["net", "net_detail", "watchdog", "weather", "pomodoro", "env", "clock", "actuators", "custom"]
+IR_WAVE_ACTIONS = {"next_screen", "toggle_nightlight", "speedtest", "pomodoro_toggle"}
 
 NIGHTLIGHT_PRESETS = {
     "warm": (255, 165, 60),
@@ -115,12 +118,36 @@ def _fmt_uptime(secs):
     return f"{m}m{s:02d}s"
 
 
+def _parse_hhmm(val):
+    try:
+        parts = str(val).strip().split(":")
+        h, m = int(parts[0]), int(parts[1])
+        if 0 <= h <= 23 and 0 <= m <= 59:
+            return h * 60 + m
+    except Exception:
+        pass
+    return None
+
+
+def _is_quiet_hours(now_dt, start_hhmm, end_hhmm):
+    s = _parse_hhmm(start_hhmm)
+    e = _parse_hhmm(end_hhmm)
+    if s is None or e is None or s == e:
+        return False
+    cur = now_dt.hour * 60 + now_dt.minute
+    if s < e:
+        return s <= cur < e
+    return cur >= s or cur < e
+
+
 class CloudioSuite:
-    def __init__(self, board):
+    def __init__(self, board, config_path=None):
         self.board = board
         self.lock = threading.RLock()
         self.stop_event = threading.Event()
         self.worker = None
+        base_dir = os.path.dirname(os.path.abspath(__file__))
+        self.config_path = config_path or os.path.join(base_dir, "config.json")
 
         self.firmware = "cloudio-spi 1.0"
         self.mode = "net"
@@ -148,6 +175,15 @@ class CloudioSuite:
             "net_speedtest_interval_m": 30,
             "net_alert_override": True,
             "net_alarm_beep": False,
+            "watchdog_interval_s": 30,
+            "watchdog_alert_override": True,
+            "ir_wave_enabled": True,
+            "ir_wave_threshold": 150,
+            "ir_wave_action": "next_screen",
+            "night_mode_enabled": True,
+            "night_start": "23:00",
+            "night_end": "07:00",
+            "night_action": "sleep",
             "env_rgb": True,
             "alarm_armed": False,
             "alarm_threshold": 180,
@@ -167,23 +203,42 @@ class CloudioSuite:
         }
         self.alarm_triggered = False
         self.nightlight_active = False
+        self.night_lamp_override = False
         self.oled_lines = ["CLOUDIO STUDIO", "Ready on LAN", "Use SW / GIO or Web"]
         self.oled_show_sysinfo = False
-        self.display_mode = "follow"
-        self.display_cycle_screens = ["net", "env", "clock", "actuators"]
+        self.display_mode = "cycle"
+        self.display_cycle_screens = ["net", "watchdog", "weather", "clock", "env"]
         self.display_cycle_s = 6
         self._cycle_idx = 0
         self._cycle_last_ts = time.monotonic()
         self.active_screen = "net"
         self.last_oled_rendered = []
         self.last_button_event = None
+        self.ir_wave_last = None
+        self.night_active = False
         self.history = collections.deque(maxlen=120)
+
+        self.pomodoro = {
+            "state": "IDLE",
+            "phase": "WORK",
+            "work_min": 25,
+            "break_min": 5,
+            "remaining_s": 25 * 60,
+            "sessions": 0,
+            "beep": False,
+        }
+        self._pomo_last_ts = time.monotonic()
 
         self._last_rgb_sent = None
         self._last_gpo_sent = [None, None, None]
         self._last_oled_sent = None
+        self._last_oled_power = None
+        self._last_oled_contrast = None
         self._prev_sw = False
         self._prev_gio = False
+        self._prev_ir_wave = False
+        self._last_wave_ts = 0.0
+        self._wake_until_ts = 0.0
         self._last_history_ts = 0.0
         self._last_host_ts = 0.0
         self._servo_step_idx = 0
@@ -192,9 +247,21 @@ class CloudioSuite:
         self._last_alarm_beep_ts = 0.0
         self._rule_gpo_prev = set()
         self._prev_net_status = "CHECKING"
+
+        saved = self._load_config_dict()
         self.net = NetworkChecker(
             probe_interval_s=self.config["net_probe_interval_s"],
             speedtest_interval_m=self.config["net_speedtest_interval_m"],
+        )
+        self.watchdog = ServiceWatchdog(
+            interval_s=self.config["watchdog_interval_s"],
+            targets=saved.get("watchdog_targets"),
+        )
+        w_loc = saved.get("weather") or {}
+        self.weather = WeatherService(
+            city=w_loc.get("city", "Manila"),
+            lat=w_loc.get("lat", 14.5995),
+            lon=w_loc.get("lon", 120.9842),
         )
 
         with self.lock:
@@ -202,13 +269,87 @@ class CloudioSuite:
             self.firmware = self.board.ping()
             self.board.set_rgb(0, 0, 0)
             self._last_rgb_sent = (0, 0, 0)
+            self.board.oled_set_power(True)
+            self.board.oled_set_contrast(0xCF)
+            self._last_oled_power = True
+            self._last_oled_contrast = 0xCF
             self.board.detach_servo()
             for ch in (1, 2, 3):
                 self.board.set_gpo(ch, 0)
                 self._last_gpo_sent[ch - 1] = False
 
+    def _load_config_dict(self):
+        try:
+            if not os.path.isfile(self.config_path):
+                return {}
+            data = json.load(open(self.config_path, "r", encoding="utf-8"))
+        except Exception:
+            return {}
+        if data.get("mode") in MODES:
+            self.mode = data["mode"]
+        if data.get("display_mode") in (["follow", "cycle"] + DISPLAY_SCREENS):
+            self.display_mode = data["display_mode"]
+        if isinstance(data.get("display_cycle_screens"), list):
+            valid = [s for s in data["display_cycle_screens"] if s in DISPLAY_SCREENS]
+            if valid:
+                self.display_cycle_screens = valid
+        if "display_cycle_s" in data:
+            self.display_cycle_s = max(2, min(60, int(data["display_cycle_s"])))
+        if isinstance(data.get("oled_lines"), list) and data["oled_lines"]:
+            self.oled_lines = [str(x)[:21] for x in data["oled_lines"][:8]]
+        if data.get("mood_effect") in MOOD_EFFECTS:
+            self.mood_effect = data["mood_effect"]
+        if isinstance(data.get("mood_static_rgb"), list) and len(data["mood_static_rgb"]) == 3:
+            self.mood_static_rgb = [max(0, min(255, int(v))) for v in data["mood_static_rgb"]]
+        if isinstance(data.get("pomodoro"), dict):
+            pm = data["pomodoro"]
+            w_m = max(1, min(120, int(pm.get("work_min", 25))))
+            b_m = max(1, min(60, int(pm.get("break_min", 5))))
+            self.pomodoro["work_min"] = w_m
+            self.pomodoro["break_min"] = b_m
+            self.pomodoro["remaining_s"] = w_m * 60
+            self.pomodoro["beep"] = bool(pm.get("beep", False))
+        if isinstance(data.get("config"), dict):
+            self.config.update(data["config"])
+        return data
+
+    def save_config(self):
+        with self.lock:
+            wd_state = self.watchdog.get_state()
+            w_state = self.weather.get_state()
+            payload = {
+                "mode": self.mode,
+                "display_mode": self.display_mode,
+                "display_cycle_screens": list(self.display_cycle_screens),
+                "display_cycle_s": self.display_cycle_s,
+                "oled_lines": list(self.oled_lines),
+                "mood_effect": self.mood_effect,
+                "mood_static_rgb": list(self.mood_static_rgb),
+                "config": json.loads(json.dumps(self.config)),
+                "pomodoro": {
+                    "work_min": self.pomodoro["work_min"],
+                    "break_min": self.pomodoro["break_min"],
+                    "beep": self.pomodoro["beep"],
+                },
+                "watchdog_targets": wd_state["targets"],
+                "weather": {
+                    "city": w_state["city"],
+                    "lat": w_state["lat"],
+                    "lon": w_state["lon"],
+                },
+            }
+        try:
+            tmp = self.config_path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(payload, f, indent=2)
+            os.replace(tmp, self.config_path)
+        except OSError:
+            pass
+
     def start(self):
         self.net.start()
+        self.watchdog.start()
+        self.weather.start()
         self._poll_once(first=True)
         self.worker = threading.Thread(target=self._loop, name="cloudio-worker", daemon=True)
         self.worker.start()
@@ -217,7 +358,10 @@ class CloudioSuite:
         self.stop_event.set()
         if self.worker and self.worker.is_alive():
             self.worker.join(timeout=2.5)
+        self.save_config()
         self.net.stop()
+        self.watchdog.stop()
+        self.weather.stop()
         with self.lock:
             try:
                 self.board.buzzer_off()
@@ -225,6 +369,8 @@ class CloudioSuite:
                 self.board.set_rgb(0, 0, 0)
                 for ch in (1, 2, 3):
                     self.board.set_gpo(ch, 0)
+                self.board.oled_set_power(True)
+                self.board.oled_set_contrast(0xCF)
                 self.board.oled_text(["CLOUDIO STOPPED", "Safe idle state"])
             finally:
                 self.board.close()
@@ -249,6 +395,38 @@ class CloudioSuite:
             self.board.oled_text(norm)
             self._last_oled_sent = list(norm)
         self.last_oled_rendered = norm
+
+    def _set_oled_power_state(self, power_on, contrast=0xCF):
+        if self._last_oled_power != power_on:
+            self.board.oled_set_power(power_on)
+            self._last_oled_power = power_on
+        if power_on and self._last_oled_contrast != contrast:
+            self.board.oled_set_contrast(contrast)
+            self._last_oled_contrast = contrast
+
+    def _tick_pomodoro(self, now):
+        dt = max(0.0, now - self._pomo_last_ts)
+        self._pomo_last_ts = now
+        if self.pomodoro["state"] not in ("WORK", "BREAK"):
+            return
+        rem = self.pomodoro["remaining_s"] - dt
+        if rem > 0:
+            self.pomodoro["remaining_s"] = rem
+            return
+        if self.pomodoro["phase"] == "WORK":
+            self.pomodoro["sessions"] += 1
+            self.pomodoro["phase"] = "BREAK"
+            self.pomodoro["state"] = "BREAK"
+            self.pomodoro["remaining_s"] = self.pomodoro["break_min"] * 60
+        else:
+            self.pomodoro["phase"] = "WORK"
+            self.pomodoro["state"] = "WORK"
+            self.pomodoro["remaining_s"] = self.pomodoro["work_min"] * 60
+        if self.pomodoro.get("beep"):
+            try:
+                self.board.beep(0.06)
+            finally:
+                self.board.buzzer_off()
 
     def _loop(self):
         while not self.stop_event.is_set():
@@ -303,15 +481,41 @@ class CloudioSuite:
 
             if not first:
                 if sw and not self._prev_sw:
+                    self._wake_until_ts = now + 30.0
                     self._on_sw_press()
                 if gio and not self._prev_gio:
+                    self._wake_until_ts = now + 30.0
                     self._on_gio_press()
+                wave_on = (
+                    self.config.get("ir_wave_enabled", True)
+                    and self.mode != "alarm"
+                    and ir >= int(self.config.get("ir_wave_threshold", 150))
+                )
+                if wave_on and not self._prev_ir_wave and (now - self._last_wave_ts >= 1.2):
+                    self._last_wave_ts = now
+                    self._wake_until_ts = now + 30.0
+                    self._on_ir_wave()
+                self._prev_ir_wave = wave_on
             self._prev_sw = sw
             self._prev_gio = gio
 
+            self._tick_pomodoro(now)
             # Run active mode logic & OLED
             rule_rgb = self._eval_rules()
             self._run_mode(now, rule_rgb)
+
+    def _on_ir_wave(self):
+        act = self.config.get("ir_wave_action", "next_screen")
+        ts = datetime.datetime.now().strftime("%H:%M:%S")
+        self.ir_wave_last = f"{act} @ {ts}"
+        if act == "next_screen":
+            self.set_display(step=1, source="IR")
+        elif act == "toggle_nightlight":
+            self.night_lamp_override = not self.night_lamp_override
+        elif act == "speedtest":
+            self.net.trigger_speedtest()
+        elif act == "pomodoro_toggle":
+            self.pomodoro_action("toggle")
 
     def _on_sw_press(self):
         if self.display_mode == "follow":
@@ -327,6 +531,8 @@ class CloudioSuite:
                 self.net.trigger_probe()
             else:
                 self.net.trigger_speedtest()
+        elif self.mode == "pomodoro":
+            self.pomodoro_action("toggle")
         elif self.mode == "env":
             self.config["env_rgb"] = not self.config["env_rgb"]
         elif self.mode == "alarm":
@@ -410,6 +616,7 @@ class CloudioSuite:
             self.servo["angle"] = self._sweep_angle
 
         net_state = self.net.get_state()
+        wd_state = self.watchdog.get_state()
         if (
             self.config.get("net_alarm_beep")
             and net_state["status"] == "DOWN"
@@ -422,10 +629,23 @@ class CloudioSuite:
         self._prev_net_status = net_state["status"]
 
         if net_state["status"] == "DOWN" and (self.mode == "net" or self.config.get("net_alert_override", True)):
+            self._set_oled_power_state(True, 0xCF)
             self._apply_rgb(255, 0, 0)
             self.active_screen = "net_alert"
             self._apply_oled(self.net.format_oled_lines())
             return
+
+        if wd_state.get("any_down") and self.config.get("watchdog_alert_override", True):
+            self._set_oled_power_state(True, 0xCF)
+            self._apply_rgb(255, 60, 0)
+            self.active_screen = "watchdog"
+            self._apply_oled(self.watchdog.format_oled_lines())
+            return
+
+        quiet = self.config.get("night_mode_enabled", True) and _is_quiet_hours(
+            datetime.datetime.now(), self.config.get("night_start", "23:00"), self.config.get("night_end", "07:00")
+        )
+        self.night_active = bool(quiet and now >= self._wake_until_ts)
 
         mode_screen = self.mode
         mode_oled = None
@@ -442,6 +662,22 @@ class CloudioSuite:
                 self._apply_rgb(0, 64, 16)
             mode_oled = self.net.format_oled_lines()
 
+        elif self.mode == "pomodoro":
+            st = self.pomodoro["state"]
+            if rule_rgb:
+                self._apply_rgb(*rule_rgb)
+            elif st == "WORK":
+                self._apply_rgb(0, 80, 255)
+            elif st == "BREAK":
+                self._apply_rgb(0, 180, 60)
+            elif st == "PAUSED":
+                self._apply_rgb(255, 130, 0)
+            else:
+                self._apply_rgb(0, 0, 0)
+            mode_oled = self._render_screen("pomodoro", net_state, wd_state)
+
+        elif self.mode == "pomodoro":
+            self.pomodoro_action("toggle")
         elif self.mode == "env":
             if rule_rgb:
                 self._apply_rgb(*rule_rgb)
@@ -546,9 +782,22 @@ class CloudioSuite:
             mode_screen = "clock" if self.oled_show_sysinfo else "custom"
             mode_oled = self._render_screen(mode_screen, net_state)
 
+        if self.night_lamp_override:
+            self._apply_rgb(*NIGHTLIGHT_PRESETS.get(self.config.get("nightlight_preset", "warm"), (255, 165, 60)))
+
+        if self.night_active:
+            if self.config.get("night_action", "sleep") == "sleep":
+                if not self.night_lamp_override:
+                    self._apply_rgb(0, 0, 0)
+                self._set_oled_power_state(False)
+                return
+            self._set_oled_power_state(True, 0x05)
+        else:
+            self._set_oled_power_state(True, 0xCF)
+
         if self.display_mode == "follow":
             self.active_screen = mode_screen
-            self._apply_oled(mode_oled or self._render_screen("net", net_state))
+            self._apply_oled(mode_oled or self._render_screen("net", net_state, wd_state))
         elif self.display_mode == "cycle":
             screens = self.display_cycle_screens or ["net"]
             if now - self._cycle_last_ts >= self.display_cycle_s:
@@ -557,7 +806,7 @@ class CloudioSuite:
             idx = self._cycle_idx % len(screens)
             cur = screens[idx]
             self.active_screen = cur
-            lines = list(self._render_screen(cur, net_state))
+            lines = list(self._render_screen(cur, net_state, wd_state))
             if lines:
                 tag = f"[{idx + 1}/{len(screens)}]"
                 head = lines[0][: max(0, 21 - len(tag) - 1)]
@@ -565,14 +814,33 @@ class CloudioSuite:
             self._apply_oled(lines)
         else:
             self.active_screen = self.display_mode
-            self._apply_oled(self._render_screen(self.display_mode, net_state))
+            self._apply_oled(self._render_screen(self.display_mode, net_state, wd_state))
 
-    def _render_screen(self, screen, net_state):
+    def _render_screen(self, screen, net_state, wd_state=None):
         t = self.telemetry
         h = self.host
         p = net_state.get("probe", {})
         if screen == "net":
             return self.net.format_oled_lines()
+        if screen == "watchdog":
+            return self.watchdog.format_oled_lines()
+        if screen == "weather":
+            return self.weather.format_oled_lines()
+        if screen == "pomodoro":
+            pm = self.pomodoro
+            rem = max(0, int(round(pm["remaining_s"])))
+            mm, ss = divmod(rem, 60)
+            total = max(1, (pm["work_min"] if pm["phase"] == "WORK" else pm["break_min"]) * 60)
+            done = max(0, min(14, int(round(((total - rem) / total) * 14))))
+            bar = "#" * done + "-" * (14 - done)
+            return [
+                f"POMODORO: {pm['state']}"[:21],
+                f"{pm['phase']} {mm:02d}:{ss:02d}",
+                f"[{bar}]",
+                f"Sessions: {pm['sessions']}",
+                f"Plan: {pm['work_min']}m/{pm['break_min']}m",
+                "GIO: Start/Pause",
+            ]
         if screen == "net_detail":
             gw_s = f"{p['gw_ms']:.0f}ms" if p.get("gw_ok") and p.get("gw_ms") is not None else "FAIL"
             wan_s = f"{p['wan_ms']:.0f}ms" if p.get("wan_ok") and p.get("wan_ms") is not None else "FAIL"
@@ -635,6 +903,7 @@ class CloudioSuite:
             self.last_button_event = f"{source} -> {mode} @ {datetime.datetime.now().strftime('%H:%M:%S')}"
             if mode != "actuators" and self.servo["sweep"]:
                 self.servo["sweep"] = False
+        self.save_config()
 
     def set_rgb_manual(self, r=None, g=None, b=None, effect=None):
         with self.lock:
@@ -729,6 +998,57 @@ class CloudioSuite:
                     head = lines[0][: max(0, 21 - len(tag) - 1)]
                     lines[0] = f"{head:<{21 - len(tag)}}{tag}"[:21]
                 self._apply_oled(lines)
+        self.save_config()
+
+    def pomodoro_action(self, action="toggle", work_min=None, break_min=None, beep=None):
+        with self.lock:
+            if work_min is not None:
+                self.pomodoro["work_min"] = max(1, min(120, int(work_min)))
+            if break_min is not None:
+                self.pomodoro["break_min"] = max(1, min(60, int(break_min)))
+            if beep is not None:
+                self.pomodoro["beep"] = bool(beep)
+
+            pm = self.pomodoro
+            self._pomo_last_ts = time.monotonic()
+            if action == "start":
+                if pm["state"] == "IDLE":
+                    pm["phase"] = "WORK"
+                    pm["remaining_s"] = pm["work_min"] * 60
+                pm["state"] = pm["phase"]
+            elif action == "pause":
+                if pm["state"] in ("WORK", "BREAK"):
+                    pm["state"] = "PAUSED"
+            elif action == "toggle":
+                if pm["state"] in ("WORK", "BREAK"):
+                    pm["state"] = "PAUSED"
+                elif pm["state"] == "PAUSED":
+                    pm["state"] = pm["phase"]
+                else:
+                    pm["phase"] = "WORK"
+                    pm["remaining_s"] = pm["work_min"] * 60
+                    pm["state"] = "WORK"
+            elif action == "reset":
+                pm["state"] = "IDLE"
+                pm["phase"] = "WORK"
+                pm["remaining_s"] = pm["work_min"] * 60
+            elif action == "skip":
+                if pm["phase"] == "WORK":
+                    pm["phase"] = "BREAK"
+                    pm["remaining_s"] = pm["break_min"] * 60
+                else:
+                    pm["phase"] = "WORK"
+                    pm["remaining_s"] = pm["work_min"] * 60
+                if pm["state"] in ("WORK", "BREAK"):
+                    pm["state"] = pm["phase"]
+            else:
+                raise ValueError(f"Unknown pomodoro action: {action}")
+        self.save_config()
+
+    def wake_oled(self, seconds=30):
+        with self.lock:
+            self._wake_until_ts = time.monotonic() + max(5, int(seconds))
+            self._set_oled_power_state(True, 0xCF)
 
     def play_buzzer_pattern(self, pattern="ping"):
         patterns = {
@@ -751,7 +1071,11 @@ class CloudioSuite:
 
     def update_config(self, patch):
         with self.lock:
-            for k in ("net_alert_override", "net_alarm_beep", "env_rgb", "alarm_armed", "alarm_sound", "alarm_gpo1"):
+            for k in (
+                "net_alert_override", "net_alarm_beep", "watchdog_alert_override",
+                "ir_wave_enabled", "night_mode_enabled",
+                "env_rgb", "alarm_armed", "alarm_sound", "alarm_gpo1",
+            ):
                 if k in patch:
                     self.config[k] = bool(patch[k])
             if "net_probe_interval_s" in patch:
@@ -762,6 +1086,18 @@ class CloudioSuite:
                 probe_interval_s=self.config["net_probe_interval_s"],
                 speedtest_interval_m=self.config["net_speedtest_interval_m"],
             )
+            if "watchdog_interval_s" in patch:
+                self.config["watchdog_interval_s"] = max(10, min(600, int(patch["watchdog_interval_s"])))
+                self.watchdog.configure(interval_s=self.config["watchdog_interval_s"])
+            if "ir_wave_threshold" in patch:
+                self.config["ir_wave_threshold"] = max(20, min(900, int(patch["ir_wave_threshold"])))
+            if patch.get("ir_wave_action") in IR_WAVE_ACTIONS:
+                self.config["ir_wave_action"] = patch["ir_wave_action"]
+            for tk in ("night_start", "night_end"):
+                if tk in patch and _parse_hhmm(patch[tk]) is not None:
+                    self.config[tk] = str(patch[tk]).strip()
+            if patch.get("night_action") in ("sleep", "dim"):
+                self.config["night_action"] = patch["night_action"]
             if "alarm_threshold" in patch:
                 self.config["alarm_threshold"] = max(0, min(1023, int(patch["alarm_threshold"])))
             if "nightlight_threshold" in patch:
@@ -788,6 +1124,7 @@ class CloudioSuite:
                     self.config["rules"] = cleaned
             if not self.config["alarm_armed"]:
                 self.alarm_triggered = False
+        self.save_config()
 
     def get_state(self):
         with self.lock:
@@ -818,8 +1155,16 @@ class CloudioSuite:
                     "cycle_s": self.display_cycle_s,
                 },
                 "last_button_event": self.last_button_event,
+                "ir_wave_last": self.ir_wave_last,
+                "night_active": self.night_active,
                 "history": list(self.history)[-60:],
                 "net": self.net.get_state(),
+                "watchdog": self.watchdog.get_state(),
+                "weather": self.weather.get_state(),
+                "pomodoro": {
+                    **self.pomodoro,
+                    "remaining_s": max(0, int(round(self.pomodoro["remaining_s"]))),
+                },
             }
 
     def export_csv(self):
@@ -941,6 +1286,37 @@ def make_handler(suite):
                     suite.net.trigger_probe()
                 elif path == "/api/net/speedtest":
                     suite.net.trigger_speedtest()
+                elif path == "/api/watchdog/check":
+                    suite.watchdog.trigger_check()
+                elif path == "/api/watchdog/add":
+                    suite.watchdog.add_target(
+                        data.get("name", "Service"),
+                        data.get("kind", "ping"),
+                        data.get("target", ""),
+                        data.get("port"),
+                    )
+                    suite.save_config()
+                elif path == "/api/watchdog/remove":
+                    suite.watchdog.remove_target(data.get("id", ""))
+                    suite.save_config()
+                elif path == "/api/watchdog/toggle":
+                    suite.watchdog.toggle_target(data.get("id", ""), data.get("enabled", True))
+                    suite.save_config()
+                elif path == "/api/weather":
+                    if data.get("refresh"):
+                        suite.weather.trigger_refresh()
+                    if any(k in data for k in ("city", "lat", "lon")):
+                        suite.weather.set_location(city=data.get("city"), lat=data.get("lat"), lon=data.get("lon"))
+                        suite.save_config()
+                elif path == "/api/pomodoro":
+                    suite.pomodoro_action(
+                        action=data.get("action", "toggle"),
+                        work_min=data.get("work_min"),
+                        break_min=data.get("break_min"),
+                        beep=data.get("beep"),
+                    )
+                elif path == "/api/wake":
+                    suite.wake_oled(seconds=data.get("seconds", 30))
                 else:
                     self.send_error(HTTPStatus.NOT_FOUND)
                     return

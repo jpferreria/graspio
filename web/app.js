@@ -1,11 +1,12 @@
 const MODE_INFO = {
   net: { label: "1. Net & Speed", hint: "3-layer Net Checker + Cloudflare Speed Test. Solid RED on DOWN. GIO: Speed Test / Re-check." },
-  env: { label: "2. Env Monitor", hint: "Live Temp/Light/IR/ADC on OLED. GIO button toggles Temp-mapped RGB." },
-  alarm: { label: "3. IR Alarm", hint: "Monitors IR proximity when armed. GIO button toggles Arm/Disarm." },
-  nightlight: { label: "4. Nightlight", hint: "Auto-lights RGB when ambient Light drops below threshold. GIO cycles color." },
-  mood: { label: "5. RGB Mood", hint: "Smooth LED animations or static color picker. GIO cycles effects." },
-  actuators: { label: "6. Servo & GPO", hint: "Control Servo A1 (0–180°, Auto-Sweep) and X1–X3. GIO steps Servo A1." },
-  studio: { label: "7. OLED Studio", hint: "Show custom OLED message or Pi System Info. GIO flips message vs sysinfo." },
+  pomodoro: { label: "2. Pomodoro", hint: "Focus timer with OLED bar & phase RGB. GIO button starts/pauses." },
+  env: { label: "3. Env Monitor", hint: "Live Temp/Light/IR/ADC on OLED. GIO button toggles Temp-mapped RGB." },
+  alarm: { label: "4. IR Alarm", hint: "Monitors IR proximity when armed. GIO button toggles Arm/Disarm." },
+  nightlight: { label: "5. Nightlight", hint: "Auto-lights RGB when ambient Light drops below threshold. GIO cycles color." },
+  mood: { label: "6. RGB Mood", hint: "Smooth LED animations or static color picker. GIO cycles effects." },
+  actuators: { label: "7. Servo & GPO", hint: "Control Servo A1 (0–180°, Auto-Sweep) and X1–X3. GIO steps Servo A1." },
+  studio: { label: "8. OLED Studio", hint: "Show custom OLED message or Pi System Info. GIO flips message vs sysinfo." },
 };
 
 const DISPLAY_INFO = [
@@ -13,6 +14,9 @@ const DISPLAY_INFO = [
   { id: "cycle", label: "Auto-Cycle" },
   { id: "net", label: "Net & Speed" },
   { id: "net_detail", label: "Net Details" },
+  { id: "watchdog", label: "Watchdog" },
+  { id: "weather", label: "Weather" },
+  { id: "pomodoro", label: "Pomodoro" },
   { id: "env", label: "Environment" },
   { id: "clock", label: "Clock & Info" },
   { id: "actuators", label: "Actuators" },
@@ -156,6 +160,8 @@ function renderState(s) {
 
   const cfg = s.config;
   renderNet(s.net, cfg);
+  renderWatchdog(s.watchdog, cfg);
+  renderCompanion(s.weather, s.pomodoro, cfg, s.night_active);
   $("cfg-env-rgb").checked = cfg.env_rgb;
   $("cfg-alarm-armed").checked = cfg.alarm_armed;
   $("cfg-alarm-sound").checked = cfg.alarm_sound;
@@ -225,6 +231,96 @@ function renderNet(net, cfg) {
   $("net-outages").textContent = outages.length
     ? "Outages: " + outages.slice(0, 3).map((o) => `${o.started} (${o.cause}${o.ended ? `, ${o.duration_s}s` : ", ongoing"})`).join("  |  ")
     : "No outages recorded.";
+}
+
+function renderWatchdog(wd, cfg) {
+  if (!wd) return;
+  const badge = $("wd-badge");
+  if (wd.any_down) {
+    badge.textContent = `${wd.down_count}/${wd.enabled_count} DOWN`;
+    badge.classList.add("hot");
+  } else {
+    badge.textContent = `${wd.ok_count}/${wd.enabled_count} OK`;
+    badge.classList.remove("hot");
+  }
+  $("cfg-wd-override").checked = !!cfg.watchdog_alert_override;
+  if (document.activeElement?.id !== "cfg-wd-interval") $("cfg-wd-interval").value = wd.interval_s;
+
+  const list = $("wd-list");
+  list.replaceChildren();
+  for (const r of wd.results || []) {
+    const card = document.createElement("div");
+    card.className = "wd-item" + (r.status === "DOWN" ? " down" : "");
+    const meta = document.createElement("div");
+    meta.className = "wd-meta";
+    const title = document.createElement("strong");
+    const lat = r.latency_ms != null ? `${r.latency_ms}ms` : r.detail;
+    title.textContent = `${r.name} • ${r.status}${r.enabled ? ` (${lat})` : ""}`;
+    const sub = document.createElement("small");
+    sub.textContent = `${r.kind.toUpperCase()} ${r.target}${r.port ? ":" + r.port : ""}`;
+    meta.append(title, sub);
+
+    const acts = document.createElement("div");
+    acts.className = "wd-actions";
+    const tog = document.createElement("input");
+    tog.type = "checkbox";
+    tog.setAttribute("switch", "");
+    tog.checked = !!r.enabled;
+    tog.title = "Enable target";
+    tog.addEventListener("change", () => postJson("/api/watchdog/toggle", { id: r.id, enabled: tog.checked }));
+    const del = document.createElement("button");
+    del.type = "button";
+    del.className = "btn secondary tiny";
+    del.textContent = "×";
+    del.title = `Remove ${r.name}`;
+    del.addEventListener("click", () => postJson("/api/watchdog/remove", { id: r.id }));
+    acts.append(tog, del);
+
+    card.append(meta, acts);
+    list.appendChild(card);
+  }
+  const evs = wd.events || [];
+  $("wd-events").textContent = evs.length
+    ? "Events: " + evs.slice(0, 3).map((e) => `${e.time} ${e.target}: ${e.event}`).join("  |  ")
+    : "No service events recorded.";
+}
+
+function renderCompanion(weather, pomo, cfg, nightActive) {
+  if (weather) {
+    const c = weather.current;
+    if (c) {
+      $("weather-main").textContent = `${weather.city}: ${c.temp_c.toFixed(1)}°C • ${c.condition}`;
+      $("weather-detail").textContent = `Feels ${c.feels_c.toFixed(1)}°C • Hum ${c.humidity}% • Wind ${c.wind_kmh} km/h • Rain ${c.rain_pct ?? "?"}%`;
+    } else {
+      $("weather-main").textContent = `${weather.city}: ${weather.error || "Fetching…"}`;
+    }
+    if (document.activeElement?.id !== "weather-city") $("weather-city").placeholder = `City (${weather.city})`;
+  }
+  if (pomo) {
+    const rem = Math.max(0, pomo.remaining_s || 0);
+    const mm = String(Math.floor(rem / 60)).padStart(2, "0");
+    const ss = String(rem % 60).padStart(2, "0");
+    const total = Math.max(1, (pomo.phase === "WORK" ? pomo.work_min : pomo.break_min) * 60);
+    $("pomo-clock").textContent = `${mm}:${ss} • ${pomo.phase} (${pomo.state}) • #${pomo.sessions}`;
+    $("pomo-prog").max = total;
+    $("pomo-prog").value = Math.max(0, total - rem);
+    if (document.activeElement?.id !== "pomo-work") $("pomo-work").value = pomo.work_min;
+    if (document.activeElement?.id !== "pomo-break") $("pomo-break").value = pomo.break_min;
+    $("pomo-beep").checked = !!pomo.beep;
+  }
+  $("cfg-ir-wave").checked = !!cfg.ir_wave_enabled;
+  if (document.activeElement?.id !== "cfg-ir-action") $("cfg-ir-action").value = cfg.ir_wave_action;
+  if (document.activeElement?.id !== "cfg-ir-th") {
+    $("cfg-ir-th").value = cfg.ir_wave_threshold;
+    $("out-ir-th").textContent = cfg.ir_wave_threshold;
+  }
+  $("cfg-night-en").checked = !!cfg.night_mode_enabled;
+  if (document.activeElement?.id !== "cfg-night-start") $("cfg-night-start").value = cfg.night_start;
+  if (document.activeElement?.id !== "cfg-night-end") $("cfg-night-end").value = cfg.night_end;
+  if (document.activeElement?.id !== "cfg-night-act") $("cfg-night-act").value = cfg.night_action;
+  const nb = $("night-badge");
+  nb.textContent = nightActive ? `NIGHT (${cfg.night_action.toUpperCase()})` : "OLED AWAKE";
+  nb.classList.toggle("hot", !!nightActive);
 }
 
 function renderDisplay(disp) {
@@ -391,6 +487,56 @@ $("btn-net-probe").addEventListener("click", async () => {
 $("cfg-net-override").addEventListener("change", (e) => postJson("/api/config", { net_alert_override: e.target.checked }));
 $("cfg-net-probe").addEventListener("change", (e) => postJson("/api/config", { net_probe_interval_s: Number(e.target.value) }));
 $("cfg-net-speed").addEventListener("change", (e) => postJson("/api/config", { net_speedtest_interval_m: Number(e.target.value) }));
+
+$("btn-wd-check").addEventListener("click", () => postJson("/api/watchdog/check", {}).then(() => announce("Watchdog check triggered")));
+$("cfg-wd-override").addEventListener("change", (e) => postJson("/api/config", { watchdog_alert_override: e.target.checked }));
+$("cfg-wd-interval").addEventListener("change", (e) => postJson("/api/config", { watchdog_interval_s: Number(e.target.value) }));
+$("wd-add-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  await postJson("/api/watchdog/add", {
+    name: $("wd-name").value.trim(),
+    kind: $("wd-kind").value,
+    target: $("wd-target").value.trim(),
+    port: $("wd-port").value ? Number($("wd-port").value) : null,
+  });
+  $("wd-add-form").reset();
+  announce("Watchdog target added");
+});
+
+$("weather-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const city = $("weather-city").value.trim();
+  if (!city) return;
+  await postJson("/api/weather", { city });
+  $("weather-city").value = "";
+  announce(`Weather set to ${city}`);
+});
+$("btn-weather-refresh").addEventListener("click", () => postJson("/api/weather", { refresh: true }));
+
+for (const [id, act] of [["btn-pomo-start", "start"], ["btn-pomo-pause", "pause"], ["btn-pomo-reset", "reset"], ["btn-pomo-skip", "skip"]]) {
+  $(id).addEventListener("click", async () => {
+    await postJson("/api/mode", { mode: "pomodoro" });
+    await postJson("/api/pomodoro", {
+      action: act,
+      work_min: Number($("pomo-work").value),
+      break_min: Number($("pomo-break").value),
+      beep: $("pomo-beep").checked,
+    });
+  });
+}
+$("pomo-work").addEventListener("change", () => postJson("/api/pomodoro", { action: "reset", work_min: Number($("pomo-work").value) }));
+$("pomo-break").addEventListener("change", () => postJson("/api/pomodoro", { action: "reset", break_min: Number($("pomo-break").value) }));
+$("pomo-beep").addEventListener("change", (e) => postJson("/api/pomodoro", { action: "pause", beep: e.target.checked }));
+
+$("cfg-ir-wave").addEventListener("change", (e) => postJson("/api/config", { ir_wave_enabled: e.target.checked }));
+$("cfg-ir-action").addEventListener("change", (e) => postJson("/api/config", { ir_wave_action: e.target.value }));
+$("cfg-ir-th").addEventListener("input", () => { $("out-ir-th").textContent = $("cfg-ir-th").value; });
+$("cfg-ir-th").addEventListener("change", () => postJson("/api/config", { ir_wave_threshold: Number($("cfg-ir-th").value) }));
+$("cfg-night-en").addEventListener("change", (e) => postJson("/api/config", { night_mode_enabled: e.target.checked }));
+$("cfg-night-start").addEventListener("change", (e) => postJson("/api/config", { night_start: e.target.value }));
+$("cfg-night-end").addEventListener("change", (e) => postJson("/api/config", { night_end: e.target.value }));
+$("cfg-night-act").addEventListener("change", (e) => postJson("/api/config", { night_action: e.target.value }));
+$("btn-oled-wake").addEventListener("click", () => postJson("/api/wake", { seconds: 30 }).then(() => announce("OLED woken for 30s")));
 
 poll();
 setInterval(poll, 750);

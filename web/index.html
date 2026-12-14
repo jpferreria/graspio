@@ -70,6 +70,100 @@
         <div class="outage-list" id="net-outages">No outages recorded.</div>
       </article>
 
+      <article class="card card-wide">
+        <header>
+          <h2>Service Watchdog</h2>
+          <span class="badge" id="wd-badge">CHECKING</span>
+        </header>
+        <div class="wd-list" id="wd-list"></div>
+        <div class="row wrap">
+          <button type="button" class="btn secondary" id="btn-wd-check">Check Now</button>
+          <label class="toggle-label">Orange-Red LED on Down <input type="checkbox" switch id="cfg-wd-override"></label>
+          <label>Interval (s) <input type="number" id="cfg-wd-interval" min="10" max="600" value="30"></label>
+        </div>
+        <form id="wd-add-form" class="row wrap">
+          <label>Name <input type="text" id="wd-name" placeholder="NAS" maxlength="24" required></label>
+          <label>Type
+            <select id="wd-kind">
+              <option value="http">HTTP</option>
+              <option value="tcp">TCP</option>
+              <option value="ping">Ping</option>
+            </select>
+          </label>
+          <label>Host / URL <input type="text" id="wd-target" placeholder="http://nas.local" required></label>
+          <label>Port <input type="number" id="wd-port" min="1" max="65535" placeholder="80"></label>
+          <button type="submit" class="btn">Add Target</button>
+        </form>
+        <div class="outage-list" id="wd-events">No service events recorded.</div>
+      </article>
+
+      <article class="card card-wide">
+        <header>
+          <h2>Desk Companion &amp; Quiet Hours</h2>
+          <span class="badge" id="night-badge">OLED AWAKE</span>
+        </header>
+        <div class="companion-grid">
+          <section class="subpanel">
+            <h3>Live Weather</h3>
+            <strong class="metric-value" id="weather-main">—</strong>
+            <span class="subtitle" id="weather-detail">Loading forecast…</span>
+            <form id="weather-form" class="row wrap">
+              <input type="text" id="weather-city" placeholder="City (e.g. Manila)" maxlength="32">
+              <button type="submit" class="btn secondary">Set City</button>
+              <button type="button" class="btn secondary" id="btn-weather-refresh">Refresh</button>
+            </form>
+          </section>
+
+          <section class="subpanel">
+            <h3>Pomodoro Focus Timer</h3>
+            <strong class="metric-value" id="pomo-clock">25:00 • IDLE</strong>
+            <progress id="pomo-prog" max="1500" value="0"></progress>
+            <div class="row wrap">
+              <button type="button" class="btn" id="btn-pomo-start">Start</button>
+              <button type="button" class="btn secondary" id="btn-pomo-pause">Pause</button>
+              <button type="button" class="btn secondary" id="btn-pomo-reset">Reset</button>
+              <button type="button" class="btn secondary" id="btn-pomo-skip">Skip</button>
+            </div>
+            <div class="row wrap">
+              <label>Work (m) <input type="number" id="pomo-work" min="1" max="120" value="25"></label>
+              <label>Break (m) <input type="number" id="pomo-break" min="1" max="60" value="5"></label>
+              <label class="toggle-label">Beep <input type="checkbox" switch id="pomo-beep"></label>
+            </div>
+          </section>
+
+          <section class="subpanel">
+            <h3>IR Wave &amp; Night Mode</h3>
+            <div class="row wrap">
+              <label class="toggle-label">IR Wave <input type="checkbox" switch id="cfg-ir-wave"></label>
+              <label>Action
+                <select id="cfg-ir-action">
+                  <option value="next_screen">Next OLED Screen</option>
+                  <option value="toggle_nightlight">Toggle Lamp</option>
+                  <option value="speedtest">Run Speed Test</option>
+                  <option value="pomodoro_toggle">Start/Pause Pomodoro</option>
+                </select>
+              </label>
+            </div>
+            <label class="slider-row">
+              <span>Wave Threshold <output id="out-ir-th">150</output></span>
+              <input type="range" id="cfg-ir-th" min="20" max="900" value="150">
+            </label>
+            <div class="row wrap">
+              <label class="toggle-label">Night Mode <input type="checkbox" switch id="cfg-night-en"></label>
+              <label>Start <input type="time" id="cfg-night-start" value="23:00"></label>
+              <label>End <input type="time" id="cfg-night-end" value="07:00"></label>
+              <label>Mode
+                <select id="cfg-night-act">
+                  <option value="sleep">Sleep (Off)</option>
+                  <option value="dim">Dim</option>
+                </select>
+              </label>
+              <button type="button" class="btn secondary" id="btn-oled-wake">Wake OLED</button>
+            </div>
+          </section>
+        </div>
+      </article>
+
       <article class="card">
         <header>
           <h2>Live Telemetry</h2>
@@ -164,6 +258,9 @@
             <label>Cycle (s) <input type="number" id="disp-cycle-s" min="2" max="60" value="6"></label>
             <label class="toggle-label"><input type="checkbox" class="cycle-chk" value="net"> Net</label>
             <label class="toggle-label"><input type="checkbox" class="cycle-chk" value="net_detail"> Details</label>
+            <label class="toggle-label"><input type="checkbox" class="cycle-chk" value="watchdog"> Watchdog</label>
+            <label class="toggle-label"><input type="checkbox" class="cycle-chk" value="weather"> Weather</label>
+            <label class="toggle-label"><input type="checkbox" class="cycle-chk" value="pomodoro"> Pomodoro</label>
             <label class="toggle-label"><input type="checkbox" class="cycle-chk" value="env"> Env</label>
             <label class="toggle-label"><input type="checkbox" class="cycle-chk" value="clock"> Clock</label>
             <label class="toggle-label"><input type="checkbox" class="cycle-chk" value="actuators"> Act</label>
